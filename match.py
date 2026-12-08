@@ -162,12 +162,13 @@ def symbol_address(name, image):
         path = config.CONFIG / "symbols.txt"
         if path.exists():
             for line in path.read_text(encoding="utf-8").splitlines():
-                m = re.match(r"\s*([^#\s=]+)\s*=\s*(?:(\w+):)?(?:0x)?([0-9A-Fa-f]+)", line)
+                m = re.match(r"\s*([^#\s=]+)\s*=\s*(?:([\w.]+):)?(?:0x)?([0-9A-Fa-f]+)", line)
                 if m:
-                    _symbols[m.group(1)] = (m.group(2), int(m.group(3), 16))
-    if name in _symbols:
-        module, addr = _symbols[name]
-        return module, (image.translate(addr) if module in (None, image.name, image.name[:-4]) else addr)
+                    _symbols[(m.group(2), m.group(1))] = int(m.group(3), 16)
+    prog = image.name[:-4] if image.name.endswith(".cro") else image.name
+    for module in (prog, None):
+        if (module, name) in _symbols:
+            return module, image.translate(_symbols[(module, name)])
     # the executable's own exported names (static.crs): what the modules import by name
     global _exports
     if _exports is None:
