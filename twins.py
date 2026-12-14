@@ -274,20 +274,46 @@ def main():
             if sum(len(g) for g in by_module.values()) > 400:
                 break
         print(f"  parent {level + 1}: {len(done_keys)} match", flush=True)
-    won = won_units + won_funcs
-    alone_won = len(won_units)
-    candidates = list(alternatives)
+    note = "written by tools/twins.py: the source of a matched twin with this function's values; each matches"
     grouped = {}
     for c in won_funcs:
         grouped.setdefault(c[0], []).append(c)
+    kept, dropped, serial = [], 0, 0
     for module, group in grouped.items():
+        # twins matched in their candidate files; put together, the declarations of different
+        # parents can clash (a class declared twice, a member without its class). so each file
+        # is checked as it will be written, and a twin that fails there gets a file of its own
+        files, pending = [], [group[i:i + CHUNK] for i in range(0, len(group), CHUNK)]
+        while pending:
+            jobs = []
+            for part in pending:
+                serial += 1
+                jobs.append((work / f"final_{module.replace('.', '_')}_{serial:05}.cpp", part))
+            checked = match.check_parallel([(p, [(c[2], c[3]) for c in part], text_of(part, note))
+                                            for p, part in jobs])
+            pending = []
+            for (_, part), (results, _) in zip(jobs, checked):
+                good = [c for c, r in zip(part, results) if r[0] == "match"]
+                bad = [c for c, r in zip(part, results) if r[0] != "match"]
+                if not bad:
+                    files.append(part)
+                elif len(part) == 1:
+                    dropped += 1                            # fails even alone: not written
+                else:
+                    if good:
+                        pending.append(good)
+                    pending.extend([c] for c in bad)
         out = config.program_dir(module) / "generated"
         out.mkdir(parents=True, exist_ok=True)
         n = len(list(out.glob("twins_*.cpp")))
-        for i in range(0, len(group), CHUNK):
-            write(out / f"twins_{n + i // CHUNK:03}.cpp", group[i:i + CHUNK],
-                  "written by tools/twins.py: the source of a matched twin with this function's values; each matches")
-    print(f"{len(won)} of {len(candidates)} match: {alone_won} unit files (src/<program>/generated/units), {len(won) - alone_won} functions (src/<program>/generated)")
+        for i, part in enumerate(files):
+            write(out / f"twins_{n + i:03}.cpp", part, note)
+            kept.extend(part)
+    won = won_units + kept
+    alone_won = len(won_units)
+    candidates = list(alternatives)
+    print(f"{len(won)} of {len(candidates)} match: {alone_won} unit files (src/<program>/generated/units), {len(won) - alone_won} functions (src/<program>/generated)"
+          + (f"; {dropped} matched only in their candidate file, not written" if dropped else ""))
 
 
 if __name__ == "__main__":

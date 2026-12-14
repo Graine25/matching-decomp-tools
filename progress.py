@@ -18,10 +18,8 @@ do need compiling are done side by side. --all forgets the kept results.
 """
 import hashlib
 import json
-import os
 import re
 import sys
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -35,17 +33,24 @@ INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.M)
 CACHE = config.BUILD / "progress_cache.json"
 
 
-def check_file(name):
-    """every //! function of one source: [(where, symbol, result, tricks)]."""
-    source = Path(name)
+def check_files(names):
+    """compile in workers; only the parent reads and writes the SQLite cache."""
     groups = {}
-    for where, sym, extra in LINE.findall(source.read_text(encoding="utf-8", errors="replace")):
-        opts = dict(o.split("=", 1) for o in extra.split())
-        groups.setdefault((opts.get("cc"), opts.get("flags", "").replace("_", " ") or None), []).append((where, sym))
-    checked = []
-    for (cc, flags), items in groups.items():
-        for (where, sym), result in zip(items, match.check_many(source, items, cc, flags)):
-            checked.append((where, sym, list(result), list(match.last_hacks)))
+    checked = [[] for _ in names]
+    for index, name in enumerate(names):
+        source = Path(name)
+        by_options = {}
+        for where, sym, extra in LINE.findall(source.read_text(encoding="utf-8", errors="replace")):
+            opts = dict(o.split("=", 1) for o in extra.split())
+            options = (opts.get("cc"), opts.get("flags", "").replace("_", " ") or None)
+            by_options.setdefault(options, []).append((where, sym))
+        for options, items in by_options.items():
+            groups.setdefault(options, []).append((index, source, items))
+    for (cc, flags), jobs in groups.items():
+        results = match.check_parallel([(source, items) for _, source, items in jobs], cc, flags)
+        for (index, _, items), (rows, hacks) in zip(jobs, results):
+            for (where, sym), result in zip(items, rows):
+                checked[index].append((where, sym, list(result), list(hacks)))
     return checked
 
 
@@ -112,12 +117,7 @@ def main():
     key_of = {str(f): keys.of(f) for f in files}
     todo = [name for name, key in key_of.items() if cache.get(name, {}).get("key") != key]
     if todo:
-        workers = max(1, min(len(todo) // 8 + 1, (os.cpu_count() or 4) - 2))
-        if workers > 1:
-            with ProcessPoolExecutor(max_workers=workers) as pool:
-                results = list(pool.map(check_file, todo, chunksize=8))
-        else:
-            results = [check_file(name) for name in todo]
+        results = check_files(todo)
         for name, checked in zip(todo, results):
             cache[name] = {"key": key_of[name], "checked": checked}
         config.BUILD.mkdir(parents=True, exist_ok=True)
